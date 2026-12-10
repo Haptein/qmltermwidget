@@ -1558,10 +1558,20 @@ void TerminalDisplay::paint(QPainter *painter)
     else
         regToDraw &= cr;
 
+    // The scene graph has already filled the area to repaint with the fill
+    // color. When that is the opaque background color, filling again changes
+    // nothing.
+    const QColor background = palette().window().color();
+    const bool alreadyFilled = _backgroundImage.isNull()
+                               && _opacity >= static_cast<qreal>(1)
+                               && background.alpha() == 255
+                               && fillColor() == background;
+
     for (auto rect = regToDraw.begin(); rect != regToDraw.end(); rect++)
     {
-        drawBackground(*painter,*rect,palette().window().color(),
-                       true /* use opacity setting */);
+        if (!alreadyFilled)
+            drawBackground(*painter,*rect,background,
+                           true /* use opacity setting */);
         drawContents(*painter, *rect);
     }
     drawInputMethodPreeditString(*painter,preeditRect());

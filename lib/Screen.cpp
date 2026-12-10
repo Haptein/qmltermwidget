@@ -1028,23 +1028,36 @@ void Screen::moveImage(int dest, int sourceBegin, int sourceEnd)
 
     //move screen image and line properties:
     //the source and destination areas of the image may overlap,
-    //so it matters that we do the copy in the right order -
+    //so it matters that we do the move in the right order -
     //forwards if dest < sourceBegin or backwards otherwise.
     //(search the web for 'memmove implementation' for details)
+    //
+    //The lines are swapped rather than copied. A copy shares the buffer of
+    //the line, which costs atomic reference counting for every line of the
+    //screen on every scrolled line, and a new allocation as soon as one of
+    //the two copies is written to. The lines left behind hold the content
+    //that scrolled out, in some order; the callers (scrollUp and scrollDown)
+    //clear them right after.
+    //
+    //Only the lines that are completely inside the source area are moved.
+    const int count = (sourceEnd - sourceBegin + 1) / columns;
+    const int destLine = dest / columns;
+    const int sourceLine = sourceBegin / columns;
+
     if (dest < sourceBegin)
     {
-        for (int i=0;i<=lines;i++)
+        for (int i = 0; i < count; i++)
         {
-            screenLines[ (dest/columns)+i ] = screenLines[ (sourceBegin/columns)+i ];
-            lineProperties[(dest/columns)+i]=lineProperties[(sourceBegin/columns)+i];
+            screenLines[destLine + i].swap(screenLines[sourceLine + i]);
+            lineProperties[destLine + i] = lineProperties[sourceLine + i];
         }
     }
     else
     {
-        for (int i=lines;i>=0;i--)
+        for (int i = count - 1; i >= 0; i--)
         {
-            screenLines[ (dest/columns)+i ] = screenLines[ (sourceBegin/columns)+i ];
-            lineProperties[(dest/columns)+i]=lineProperties[(sourceBegin/columns)+i];
+            screenLines[destLine + i].swap(screenLines[sourceLine + i]);
+            lineProperties[destLine + i] = lineProperties[sourceLine + i];
         }
     }
 

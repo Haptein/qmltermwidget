@@ -23,6 +23,8 @@
 
 // Qt
 #include <QColor>
+#include <QFontMetrics>
+#include <QHash>
 #include <QPointer>
 #include <QQuickPaintedItem>
 #include <QString>
@@ -976,6 +978,12 @@ private:
 
     // QMLTermWidget port functions
     QFont m_font;
+
+    // Advance widths of single characters in m_font, which are needed for
+    // every cell that is drawn. Reset when the font changes.
+    int characterWidth(const QFontMetrics &fm, quint32 character);
+    int _asciiWidthCache[128];
+    QHash<char16_t, int> _characterWidthCache;
     QPalette m_palette;
     QPalette::ColorRole m_color_role;
     KSession *m_session;

@@ -24,7 +24,9 @@
 #include "TerminalDisplay.h"
 
 // C++
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 
 // Qt
 #include <QAbstractButton>
@@ -229,8 +231,33 @@ unsigned short Konsole::vt100_graphics[32] =
   0x252c, 0x2502, 0x2264, 0x2265, 0x03C0, 0x2260, 0x00A3, 0x00b7
 };
 
+int TerminalDisplay::characterWidth(const QFontMetrics &fm, quint32 character)
+{
+  // QChar only holds one UTF-16 code unit, like the direct calls did.
+  const char16_t unit = char16_t(character);
+
+  if (unit < 128)
+  {
+      int &width = _asciiWidthCache[unit];
+      if (width < 0)
+          width = fm.horizontalAdvance(QChar(unit));
+      return width;
+  }
+
+  const auto cached = _characterWidthCache.constFind(unit);
+  if (cached != _characterWidthCache.constEnd())
+      return cached.value();
+
+  const int width = fm.horizontalAdvance(QChar(unit));
+  _characterWidthCache.insert(unit, width);
+  return width;
+}
+
 void TerminalDisplay::fontChange(const QFont&)
 {
+  std::fill(std::begin(_asciiWidthCache), std::end(_asciiWidthCache), -1);
+  _characterWidthCache.clear();
+
   QFontMetrics fm(font());
   _fontHeight = fm.height() + _lineSpacing;
 
@@ -427,6 +454,8 @@ TerminalDisplay::TerminalDisplay(QQuickItem *parent)
   // terminal applications are not designed with Right-To-Left in mind,
   // so the layout is forced to Left-To-Right
   //setLayoutDirection(Qt::LeftToRight);
+
+  std::fill(std::begin(_asciiWidthCache), std::end(_asciiWidthCache), -1);
 
   // The offsets are not yet calculated.
   // Do not calculate these too often to be more smoothly when resizing
@@ -1939,7 +1968,7 @@ void TerminalDisplay::drawContents(QPainter &paint, const QRect &rect)
 
       bool lineDraw = isLineChar(_image[loc(x,y)]);
       bool doubleWidth = (_image[ qMin(loc(x,y)+1,_imageSize) ].character == 0);
-      int charWidth = fm.horizontalAdvance(QChar(c));
+      int charWidth = characterWidth(fm, c);
       bool bigWidth = _fixedFont && !doubleWidth && charWidth > _fontWidth;
       bool tooWide = bigWidth && charWidth >= 2 * _fontWidth;
       bool smallWidth = _fixedFont && c && charWidth < _fontWidth;
@@ -1956,7 +1985,7 @@ void TerminalDisplay::drawContents(QPainter &paint, const QRect &rect)
              _image[loc(x+len,y)].rendition == currentRendition &&
              (nxtDoubleWidth = (_image[qMin(loc(x+len,y)+1,_imageSize)].character == 0)) == doubleWidth &&
              !smallWidth &&
-             !(_fixedFont && (nxtC = _image[loc(x+len,y)].character) && (nxtCharWidth = fm.horizontalAdvance(QChar(nxtC))) < _fontWidth) &&
+             !(_fixedFont && (nxtC = _image[loc(x+len,y)].character) && (nxtCharWidth = characterWidth(fm, nxtC)) < _fontWidth) &&
              !bigWidth &&
              !(_fixedFont && !nxtDoubleWidth && nxtC && nxtCharWidth > _fontWidth) &&
              isLineChar(_image[loc(x+len,y)]) == lineDraw) // Assignment!

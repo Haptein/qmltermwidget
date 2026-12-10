@@ -1350,8 +1350,11 @@ void TerminalDisplay::updateImage()
 
   dirtyRegion |= _inputMethodData.previousPreeditRect;
 
-  // update the parts of the display which have changed
-  update(dirtyRegion);
+  // update the parts of the display which have changed. Output that left the
+  // screen as it was (a redrawn status line, a repeated line scrolling by)
+  // needs no repaint.
+  if (!dirtyRegion.isEmpty())
+      update(dirtyRegion);
 
   if ( _hasBlinker && !_blinkTimer->isActive()) _blinkTimer->start( TEXT_BLINK_DELAY );
   if (!_hasBlinker && _blinkTimer->isActive()) { _blinkTimer->stop(); _blinking = false; }

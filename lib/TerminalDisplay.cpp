@@ -1414,10 +1414,7 @@ void TerminalDisplay::setBlinkingCursor(bool blink)
   if (!blink && _blinkCursorTimer->isActive())
   {
     _blinkCursorTimer->stop();
-    if (_cursorBlinking)
-      blinkCursorEvent();
-    else
-      _cursorBlinking = false;
+    setCursorBlinkHidden(false);
   }
 }
 
@@ -1440,9 +1437,12 @@ void TerminalDisplay::focusOutEvent(QFocusEvent*)
     // trigger a repaint of the cursor so that it is both visible (in case
     // it was hidden during blinking)
     // and drawn in a focused out state
-    _cursorBlinking = false;
+    const bool wasBlinkHidden = _cursorBlinkHidden;
+    _cursorBlinkHidden = false;
     updateCursor();
     _blinkCursorTimer->stop();
+    if (wasBlinkHidden)
+        emit cursorBlinkHiddenChanged();
 
     if (_blinking)
         blinkEvent();
@@ -2115,8 +2115,60 @@ void TerminalDisplay::updateCursor()
 
 void TerminalDisplay::blinkCursorEvent()
 {
-  _cursorBlinking = !_cursorBlinking;
+  setCursorBlinkHidden(!_cursorBlinkHidden);
+}
+
+void TerminalDisplay::setCursorBlinkHidden(bool hidden)
+{
+  if (_cursorBlinkHidden == hidden)
+      return;
+
+  _cursorBlinkHidden = hidden;
+  if (!_deferCursorBlink)
+      syncCursorBlinkPaint();
+  emit cursorBlinkHiddenChanged();
+}
+
+void TerminalDisplay::syncCursorBlinkPaint()
+{
+  if (_cursorBlinking == _cursorBlinkHidden)
+      return;
+
+  _cursorBlinking = _cursorBlinkHidden;
+  _cursorSyncUpdate = true;
   updateCursor();
+  _cursorSyncUpdate = false;
+  emit cursorPaintedHiddenChanged();
+}
+
+void TerminalDisplay::setDeferCursorBlink(bool defer)
+{
+  if (_deferCursorBlink == defer)
+      return;
+
+  _deferCursorBlink = defer;
+  if (!defer)
+      syncCursorBlinkPaint();
+  emit deferCursorBlinkChanged();
+}
+
+// Any repaint other than the one of syncCursorBlinkPaint() also brings the
+// cursor to its current blink phase, so that the picture never holds a mix.
+void TerminalDisplay::noteContentUpdate(QRegion *region)
+{
+  if (_cursorSyncUpdate)
+      return;
+
+  if (_cursorBlinking != _cursorBlinkHidden)
+  {
+      _cursorBlinking = _cursorBlinkHidden;
+      if (region)
+          *region |= imageToWidget( QRect(cursorPosition(),QSize(1,1)) );
+      emit cursorPaintedHiddenChanged();
+  }
+
+  if (_deferCursorBlink)
+      emit contentUpdated();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3273,10 +3325,7 @@ void TerminalDisplay::keyPressEvent( QKeyEvent* event )
     {
       // see TerminalDisplay::setBlinkingCursor
       _blinkCursorTimer->start(std::max(QApplication::cursorFlashTime(), 1000) / 2);
-      if (_cursorBlinking)
-        blinkCursorEvent();
-      else
-        _cursorBlinking = false;
+      setCursorBlinkHidden(false);
     }
 
     emit keyPressedSignal(event, false);
@@ -3795,9 +3844,11 @@ void TerminalDisplay::geometryChange(const QRectF &newGeometry, const QRectF &ol
     QQuickPaintedItem::geometryChange(newGeometry,oldGeometry);
 }
 
-void TerminalDisplay::update(const QRegion &region)
+void TerminalDisplay::update(const QRegion &requestedRegion)
 {
-    Q_UNUSED(region);
+    QRegion region = requestedRegion;
+    noteContentUpdate(&region);
+
     // TODO this function might be optimized
 //        foreach (QRect rect, region.rects()) {
 //            QQuickPaintedItem::update(rect.adjusted(-1, -1, +1, +1));
@@ -3809,6 +3860,7 @@ void TerminalDisplay::update(const QRegion &region)
 
 void TerminalDisplay::update()
 {
+    noteContentUpdate(nullptr);
     QQuickPaintedItem::update(contentsRect());
 }
 

@@ -112,6 +112,9 @@ class KONSOLEPRIVATE_EXPORT TerminalDisplay : public QQuickPaintedItem
    Q_PROPERTY(bool enableItalic         READ getItalicEnabled WRITE setItalicEnabled NOTIFY italicEnabledChanged )
    Q_PROPERTY(bool fullCursorHeight     READ fullCursorHeight WRITE setFullCursorHeight NOTIFY fullCursorHeightChanged)
    Q_PROPERTY(bool blinkingCursor       READ blinkingCursor   WRITE setBlinkingCursor NOTIFY blinkingCursorStateChanged)
+   Q_PROPERTY(bool deferCursorBlink     READ deferCursorBlink WRITE setDeferCursorBlink NOTIFY deferCursorBlinkChanged)
+   Q_PROPERTY(bool cursorBlinkHidden    READ cursorBlinkHidden                    NOTIFY cursorBlinkHiddenChanged)
+   Q_PROPERTY(bool cursorPaintedHidden  READ cursorPaintedHidden                  NOTIFY cursorPaintedHiddenChanged)
    Q_PROPERTY(bool antialiasText        READ antialias       WRITE setAntialias)
    Q_PROPERTY(QStringList availableColorSchemes READ availableColorSchemes NOTIFY availableColorSchemesChanged)
    Q_PROPERTY(bool useFBORendering      READ useFBORendering WRITE setUseFBORendering)
@@ -217,6 +220,24 @@ public:
     bool blinkingCursor() { return _hasBlinkingCursor; }
     /** Specifies whether or not the cursor blinks. */
     void setBlinkingCursor(bool blink);
+
+    /**
+     * A blinking cursor normally repaints the display on every blink. With
+     * deferCursorBlink set, a blink only changes cursorBlinkHidden, and the
+     * display keeps showing the cursor as it was last painted
+     * (cursorPaintedHidden) until syncCursorBlinkPaint() is called or
+     * something else on the display changes. This lets the user of the
+     * display keep the pictures of both phases and switch between them
+     * instead of having the display repainted twice per second.
+     */
+    bool deferCursorBlink() const { return _deferCursorBlink; }
+    void setDeferCursorBlink(bool defer);
+    /** Whether the cursor is in the hidden phase of its blinking. */
+    bool cursorBlinkHidden() const { return _cursorBlinkHidden; }
+    /** Whether the cursor was hidden the last time it was painted. */
+    bool cursorPaintedHidden() const { return _cursorBlinking; }
+    /** Repaints the cursor in its current blink phase, if it is not. */
+    Q_INVOKABLE void syncCursorBlinkPaint();
 
     /** Specifies whether or not text can blink. */
     void setBlinkingTextEnabled(bool blink);
@@ -679,6 +700,15 @@ signals:
     void colorSchemeChanged();
     void fullCursorHeightChanged();
     void blinkingCursorStateChanged();
+    void deferCursorBlinkChanged();
+    void cursorBlinkHiddenChanged();
+    void cursorPaintedHiddenChanged();
+    /**
+     * Something on the display is about to be repainted, other than the
+     * cursor on request of syncCursorBlinkPaint(). Only emitted while
+     * deferCursorBlink is set.
+     */
+    void contentUpdated();
     void boldIntenseChanged();
     void italicEnabledChanged();
 
@@ -908,6 +938,11 @@ private:
     bool _blinking;   // hide text in paintEvent
     bool _hasBlinker; // has characters to blink
     bool _cursorBlinking;     // hide cursor in paintEvent
+    bool _cursorBlinkHidden = false;   // blink phase; differs from the above while a blink is deferred
+    bool _deferCursorBlink = false;
+    bool _cursorSyncUpdate = false;    // inside syncCursorBlinkPaint()
+    void setCursorBlinkHidden(bool hidden);
+    void noteContentUpdate(QRegion *region);
     bool _hasBlinkingCursor;  // has blinking cursor enabled
     bool _allowBlinkingText;  // allow text to blink
     bool _ctrlDrag;           // require Ctrl key for drag

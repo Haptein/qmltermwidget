@@ -3182,9 +3182,73 @@ void TerminalDisplay::mouseDoubleClickEvent(QMouseEvent* ev)
                      SLOT(tripleClickTimeout()));
 }
 
+void TerminalDisplay::setWheelScrollLines(qreal lines)
+{
+    lines = qBound(qreal(0.1), lines, qreal(100));
+    if (qFuzzyCompare(lines, _wheelScrollLines))
+        return;
+    _wheelScrollLines = lines;
+    emit wheelScrollLinesChanged();
+}
+
+void TerminalDisplay::setTouchpadScrollSpeed(qreal speed)
+{
+    speed = qBound(qreal(0.01), speed, qreal(100));
+    if (qFuzzyCompare(speed, _touchpadScrollSpeed))
+        return;
+    _touchpadScrollSpeed = speed;
+    emit touchpadScrollSpeedChanged();
+}
+
+// How many steps of linesPerStep lines a wheel event scrolls, positive for
+// scrolling up (towards older output).
+//
+// A touchpad sends many events, each for a small distance, and a mouse wheel
+// with fine resolution sends several for one notch. The distance is added up
+// and what does not make a whole step is kept for the next event, instead of
+// rounding each event on its own: rounding up makes a touchpad scroll far too
+// fast, rounding down makes it not scroll at all.
+int TerminalDisplay::wheelSteps(qreal pixels, int angle, qreal linesPerStep)
+{
+    const int notchUnits = 120;                 // of angleDelta, 15 degrees
+    const qreal touchpadLinesPerNotch = 3;
+
+    qreal lines;
+    if (pixels != 0 && _fontHeight > 0)
+    {
+        // A touchpad that tells how far the fingers moved: the text follows.
+        lines = pixels / _fontHeight * _touchpadScrollSpeed;
+    }
+    else if (angle % notchUnits != 0)
+    {
+        // Parts of a notch: a touchpad where the distance is not reported, or
+        // a wheel with fine resolution.
+        lines = qreal(angle) / notchUnits * touchpadLinesPerNotch * _touchpadScrollSpeed;
+    }
+    else
+        lines = qreal(angle) / notchUnits * _wheelScrollLines;
+
+    // Start afresh after a pause and when the direction changes.
+    const bool stale = !_lastWheelEvent.isValid() || _lastWheelEvent.elapsed() > 500;
+    if (stale || (lines > 0) != (_wheelRemainder > 0))
+        _wheelRemainder = 0;
+    _lastWheelEvent.start();
+
+    const qreal total = _wheelRemainder + lines;
+    const int steps = int(total / linesPerStep);
+    _wheelRemainder = total - steps * linesPerStep;
+    return steps;
+}
+
 void TerminalDisplay::wheelEvent( QWheelEvent* ev )
 {
-  if (ev->angleDelta().y() == 0)
+  scrollByWheel(ev->position(), ev->pixelDelta().y(), ev->angleDelta().y(), ev->modifiers());
+}
+
+void TerminalDisplay::scrollByWheel(const QPointF &position, qreal pixels, int angle,
+                                    Qt::KeyboardModifiers modifiers)
+{
+  if (angle == 0 && pixels == 0)
     return;
 
   // if the terminal program is not interested mouse events
@@ -3193,41 +3257,45 @@ void TerminalDisplay::wheelEvent( QWheelEvent* ev )
   // for the benefit of programs such as 'less'
   if ( _mouseMarks )
   {
+    const int lines = wheelSteps(pixels, angle, 1);
+    if (lines == 0)
+        return;
+
     bool canScroll = _scrollBar->maximum() > 0;
-      if (canScroll)
-        _scrollBar->handleEvent(ev);
+    if (canScroll)
+    {
+        // Scrolling up is towards a smaller value of the scroll bar.
+        const bool byPage = (modifiers & Qt::ControlModifier) && _scrollBar->pageStep() > 0;
+        _scrollBar->setValue(_scrollBar->value() - lines * (byPage ? _scrollBar->pageStep() : 1));
+    }
     else
     {
         // assume that each Up / Down key event will cause the terminal application
         // to scroll by one line.
-        //
-        // to get a reasonable scrolling speed, scroll by one line for every 5 degrees
-        // of mouse wheel rotation.  Mouse wheels typically move in steps of 15 degrees,
-        // giving a scroll of 3 lines
-        int key = ev->angleDelta().y() > 0 ? Qt::Key_Up : Qt::Key_Down;
-
-        // QWheelEvent::angleDelta().y() gives rotation in eighths of a degree
-        int wheelDegrees = ev->angleDelta().y() / 8;
-        int linesToScroll = abs(wheelDegrees) / 5;
+        int key = lines > 0 ? Qt::Key_Up : Qt::Key_Down;
 
         QKeyEvent keyScrollEvent(QEvent::KeyPress,key,Qt::NoModifier);
 
-        for (int i=0;i<linesToScroll;i++)
+        for (int i=0;i<abs(lines);i++)
             emit keyPressedSignal(&keyScrollEvent, false);
     }
   }
   else
   {
-    // terminal program wants notification of mouse activity
+    // terminal program wants notification of mouse activity. It gets one
+    // wheel event for what a mouse wheel scrolls by default with one notch,
+    // and decides itself how far that scrolls.
+    const int steps = wheelSteps(pixels, angle, 3);
 
     int charLine;
     int charColumn;
-    getCharacterPosition( ev->position() , charLine , charColumn );
+    getCharacterPosition( position , charLine , charColumn );
 
-    emit mouseSignal( ev->angleDelta().y() > 0 ? 4 : 5,
-                      charColumn + 1,
-                      charLine + 1 +_scrollBar->value() -_scrollBar->maximum() ,
-                      0);
+    for (int i=0;i<abs(steps);i++)
+        emit mouseSignal( steps > 0 ? 4 : 5,
+                          charColumn + 1,
+                          charLine + 1 +_scrollBar->value() -_scrollBar->maximum() ,
+                          0);
   }
 }
 
@@ -4176,11 +4244,13 @@ void TerminalDisplay::simulateKeySequence(const QKeySequence &keySequence)
 }
 
 void TerminalDisplay::simulateWheel(int x, int y, int buttons, int modifiers, QPointF angleDelta){
-    QPoint anglePoint(0, static_cast<int>(angleDelta.y()));
-    QWheelEvent event(QPointF(x, y), QPointF(x, y), QPoint(), anglePoint,
-                      Qt::MouseButtons(buttons), Qt::KeyboardModifiers(modifiers),
-                      Qt::NoScrollPhase, false);
-    wheelEvent(&event);
+    simulateWheel(x, y, buttons, modifiers, angleDelta, QPointF());
+}
+
+void TerminalDisplay::simulateWheel(int x, int y, int buttons, int modifiers, QPointF angleDelta, QPointF pixelDelta){
+    Q_UNUSED(buttons);
+    scrollByWheel(QPointF(x, y), pixelDelta.y(), static_cast<int>(angleDelta.y()),
+                  Qt::KeyboardModifiers(modifiers));
 }
 
 void TerminalDisplay::simulateMouseMove(int x, int y, int button, int buttons, int modifiers){
@@ -4313,34 +4383,4 @@ void ScrollBar::setPalette(const QPalette&) {}
 void ScrollBar::setAutoFillBackground(bool) {}
 void ScrollBar::setAttribute(Qt::WidgetAttribute) {}
 bool ScrollBar::underMouse() const { return false; }
-void ScrollBar::handleEvent(QEvent* event)
-{
-    auto *wheel = dynamic_cast<QWheelEvent*>(event);
-    if (!wheel) {
-        return;
-    }
-
-    // Prefer pixelDelta for smooth/trackpad scrolling, fall back to angleDelta
-    int deltaY = wheel->pixelDelta().y();
-    if (deltaY == 0) {
-        deltaY = wheel->angleDelta().y();
-    }
-    if (deltaY == 0) {
-        return;
-    }
-
-    // Qt uses positive delta for scrolling up (towards the user), which is a
-    // smaller scrollbar value.
-    const int steps = deltaY / 120; // 120 == 15 deg * 8
-    int stepCount = steps != 0 ? steps : (deltaY > 0 ? 1 : -1);
-
-    int increment = m_singleStep * stepCount;
-    if (wheel->modifiers() & Qt::ControlModifier) {
-        increment = (m_pageStep ? m_pageStep : m_singleStep) * stepCount;
-    }
-
-    setValue(m_value - increment);
-    wheel->accept();
-}
-
 //#include "TerminalDisplay.moc"

@@ -23,6 +23,7 @@
 
 // Qt
 #include <QColor>
+#include <QElapsedTimer>
 #include <QFontMetrics>
 #include <QHash>
 #include <QPointer>
@@ -114,6 +115,8 @@ class KONSOLEPRIVATE_EXPORT TerminalDisplay : public QQuickPaintedItem
    Q_PROPERTY(bool fullCursorHeight     READ fullCursorHeight WRITE setFullCursorHeight NOTIFY fullCursorHeightChanged)
    Q_PROPERTY(bool blinkingCursor       READ blinkingCursor   WRITE setBlinkingCursor NOTIFY blinkingCursorStateChanged)
    Q_PROPERTY(bool deferCursorBlink     READ deferCursorBlink WRITE setDeferCursorBlink NOTIFY deferCursorBlinkChanged)
+   Q_PROPERTY(qreal wheelScrollLines    READ wheelScrollLines WRITE setWheelScrollLines NOTIFY wheelScrollLinesChanged)
+   Q_PROPERTY(qreal touchpadScrollSpeed READ touchpadScrollSpeed WRITE setTouchpadScrollSpeed NOTIFY touchpadScrollSpeedChanged)
    Q_PROPERTY(bool cursorBlinkHidden    READ cursorBlinkHidden                    NOTIFY cursorBlinkHiddenChanged)
    Q_PROPERTY(bool cursorPaintedHidden  READ cursorPaintedHidden                  NOTIFY cursorPaintedHiddenChanged)
    Q_PROPERTY(bool antialiasText        READ antialias       WRITE setAntialias)
@@ -232,6 +235,16 @@ public:
      * instead of having the display repainted twice per second.
      */
     bool deferCursorBlink() const { return _deferCursorBlink; }
+
+    /**
+     * How far the wheel scrolls. A mouse wheel moves wheelScrollLines lines
+     * for each notch. A touchpad moves the text as far as the fingers move,
+     * times touchpadScrollSpeed.
+     */
+    qreal wheelScrollLines() const { return _wheelScrollLines; }
+    void setWheelScrollLines(qreal lines);
+    qreal touchpadScrollSpeed() const { return _touchpadScrollSpeed; }
+    void setTouchpadScrollSpeed(qreal speed);
     void setDeferCursorBlink(bool defer);
     /** Whether the cursor is in the hidden phase of its blinking. */
     bool cursorBlinkHidden() const { return _cursorBlinkHidden; }
@@ -636,6 +649,8 @@ public slots:
     void simulateKeyPress(int key, int modifiers, bool pressed, quint32 nativeScanCode, const QString &text);
     void simulateKeySequence(const QKeySequence &sequence);
     void simulateWheel(int x, int y, int buttons, int modifiers, QPointF angleDelta);
+    // pixelDelta is what a touchpad reports, in the coordinates of the display.
+    void simulateWheel(int x, int y, int buttons, int modifiers, QPointF angleDelta, QPointF pixelDelta);
     void simulateMouseMove(int x, int y, int button, int buttons, int modifiers);
     void simulateMousePress(int x, int y, int button, int buttons, int modifiers);
     void simulateMouseRelease(int x, int y, int button, int buttons, int modifiers);
@@ -702,6 +717,8 @@ signals:
     void fullCursorHeightChanged();
     void blinkingCursorStateChanged();
     void deferCursorBlinkChanged();
+    void wheelScrollLinesChanged();
+    void touchpadScrollSpeedChanged();
     void cursorBlinkHiddenChanged();
     void cursorPaintedHiddenChanged();
     /**
@@ -941,6 +958,15 @@ private:
     bool _cursorBlinking;     // hide cursor in paintEvent
     bool _cursorBlinkHidden = false;   // blink phase; differs from the above while a blink is deferred
     bool _deferCursorBlink = false;
+
+    // Scrolling that has not added up to a whole line (or, for a program
+    // that takes the mouse, to a whole wheel step) yet.
+    qreal _wheelScrollLines = 3;
+    qreal _touchpadScrollSpeed = 1;
+    qreal _wheelRemainder = 0;
+    QElapsedTimer _lastWheelEvent;
+    int wheelSteps(qreal pixels, int angle, qreal linesPerStep);
+    void scrollByWheel(const QPointF &position, qreal pixels, int angle, Qt::KeyboardModifiers modifiers);
     bool _cursorSyncUpdate = false;    // inside syncCursorBlinkPaint()
     void setCursorBlinkHidden(bool hidden);
     void noteContentUpdate(QRegion *region);
@@ -1119,6 +1145,7 @@ public:
     void setRange(int min, int max);
     void setSingleStep(int step);
     void setPageStep(int step);
+    int pageStep() const { return m_pageStep; }
     void setValue(int value);
     int value() const;
     int minimum() const;
@@ -1140,7 +1167,6 @@ public:
     void setAttribute(Qt::WidgetAttribute); // no-op
     bool underMouse() const;
     bool isTransient() const { return false; }
-    void handleEvent(QEvent*); // no-op hook
 
 Q_SIGNALS:
     void valueChanged(int value);

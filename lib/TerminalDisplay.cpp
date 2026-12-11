@@ -44,6 +44,8 @@
 #include <QLayout>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QGlyphRun>
+#include <QTextLayout>
 #include <QPainter>
 #include <QPixmap>
 #include <QRegularExpression>
@@ -253,10 +255,199 @@ int TerminalDisplay::characterWidth(const QFontMetrics &fm, quint32 character)
   return width;
 }
 
+// Whether a character can be drawn as the glyph the font has for it, at the
+// place of its cell: no combining, no right to left text, nothing that takes
+// part in the layout of its neighbours.
+static bool needsNoLayout(wchar_t c)
+{
+    return (c > 0x20 && c < 0x7F)
+        || (c > 0xA0 && c < 0x300 && c != 0xAD)
+        || (c >= 0x370 && c < 0x483)        // Greek, Cyrillic
+        || (c >= 0x48A && c < 0x530)
+        || (c >= 0x2010 && c < 0x2028)      // punctuation
+        || (c >= 0x2030 && c < 0x205F)
+        || (c >= 0x2070 && c < 0x20D0)      // super- and subscripts, currencies
+        || (c >= 0x2100 && c < 0x2C00)      // symbols, arrows, boxes, blocks
+        || (c >= 0xE000 && c < 0xF900);     // private use
+}
+
+// Lays out text as drawing it does. Gives the glyphs and where they go,
+// unless something else comes out than one glyph of the font itself for each
+// character, from left to right.
+static bool layOutPlainText(const QString &text, const QFont &font, const QRawFont &rawFont,
+                            QList<quint32> &glyphs, QList<QPointF> &positions)
+{
+    QTextLayout layout(text, font);
+    QTextOption option;
+    option.setTextDirection(Qt::LeftToRight);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    QTextLine line = layout.createLine();
+    if (line.isValid())
+        line.setLineWidth(1000000);
+    layout.endLayout();
+
+    const QList<QGlyphRun> runs = layout.glyphRuns();
+    if (runs.size() != 1 || runs.first().isRightToLeft() || runs.first().rawFont() != rawFont)
+        return false;
+
+    glyphs = runs.first().glyphIndexes();
+    positions = runs.first().positions();
+    return glyphs.size() == text.size() && positions.size() == text.size();
+}
+
+void TerminalDisplay::loadGlyphFont(GlyphFont &glyphFont, bool bold, bool italic)
+{
+    glyphFont.loaded = true;
+    glyphFont.usable = false;
+    glyphFont.layoutFont = font();
+    glyphFont.layoutFont.setBold(bold);
+    glyphFont.layoutFont.setItalic(italic);
+    glyphFont.font = QRawFont::fromFont(glyphFont.layoutFont);
+    if (!glyphFont.font.isValid())
+        return;
+
+    // Some fonts change what characters look like depending on their
+    // neighbours (the ligatures of programming fonts, mostly). Text in such a
+    // font has to be laid out. There is no telling for sure without doing it,
+    // so see what the font does with sequences that such fonts act upon.
+    static const char *const probes[] = {
+        "->", "=>", "!=", "==", "===", "!==", "<=", ">=", "<-", "<>", "::", "++", "--", "&&",
+        "||", "//", "/*", "*/", "|>", "<|", "..", "...", ";;", "##", "www", "0x1F", "1x2",
+        "fi", "fl", "ff", "ffi", "ffl", "Th", "ij", "<!--", "-->", "~=", "+=", "-=", "*=", "__",
+        "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
+        "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+    };
+    QList<quint32> glyphs;
+    QList<QPointF> positions;
+    for (const char *probe : probes)
+    {
+        const QString text = QLatin1String(probe);
+        if (!layOutPlainText(text, glyphFont.layoutFont, glyphFont.font, glyphs, positions))
+            return;
+        for (int i = 0; i < text.size(); i++)
+        {
+            if (glyphs.at(i) != glyphFor(glyphFont, text.at(i).unicode())
+                || qAbs(positions.at(i).x() - positions.at(0).x() - i * _fontWidth) > 0.01)
+                return;
+        }
+    }
+    glyphFont.usable = true;
+}
+
+quint32 TerminalDisplay::glyphFor(GlyphFont &glyphFont, char16_t character)
+{
+    const auto cached = glyphFont.glyphs.constFind(character);
+    if (cached != glyphFont.glyphs.constEnd())
+        return cached.value();
+
+    // Only a glyph of the font itself (not one of a fallback font) that is
+    // exactly as wide as a cell lands where laying out the text would put it.
+    quint32 glyph = 0;
+    QList<quint32> glyphs;
+    QList<QPointF> positions;
+    QPointF advance;
+    if (layOutPlainText(QString(QChar(character)), glyphFont.layoutFont, glyphFont.font, glyphs, positions)
+        && glyphFont.font.advancesForGlyphIndexes(glyphs.constData(), &advance, 1)
+        && qAbs(advance.x() - _fontWidth) <= 0.01)
+        glyph = glyphs.first();
+
+    glyphFont.glyphs.insert(character, glyph);
+    return glyph;
+}
+
+bool TerminalDisplay::collectGlyphs(const QRect &rect, const std::wstring &text, const Character *style)
+{
+    const int specialRenditions = RE_BLINK | RE_UNDERLINE | RE_CURSOR | RE_EXTENDED_CHAR
+                                  | RE_CONCEAL | RE_STRIKEOUT | RE_OVERLINE;
+    if ((style->rendition & specialRenditions) || !_fixedFont || !_bidiEnabled
+        || int(text.length()) * _fontWidth != rect.width())
+        return false;
+
+    const QFont base = font();
+    if (base.underline() || base.strikeOut() || base.overline())
+        return false;
+
+    const bool useBold = ((style->rendition & RE_BOLD) && _boldIntense) || base.bold();
+    const bool useItalic = ((style->rendition & RE_ITALIC) && _italicEnabled) || base.italic();
+    const int fontIndex = (useBold ? 1 : 0) | (useItalic ? 2 : 0);
+    GlyphFont &glyphFont = _glyphFonts[fontIndex];
+    if (!glyphFont.loaded)
+        loadGlyphFont(glyphFont, useBold, useItalic);
+    if (!glyphFont.usable)
+        return false;
+
+    const QRgb color = style->foregroundColor.color(_colorTable).rgba();
+    GlyphBatch *batch = nullptr;
+    for (GlyphBatch &candidate : _glyphBatches)
+    {
+        if (candidate.font == fontIndex && candidate.color == color)
+        {
+            batch = &candidate;
+            break;
+        }
+    }
+    if (!batch)
+    {
+        _glyphBatches.append(GlyphBatch());
+        batch = &_glyphBatches.last();
+        batch->font = fontIndex;
+        batch->color = color;
+    }
+
+    const qsizetype before = batch->glyphs.size();
+    const qreal baseline = rect.y() + _fontAscent + _lineSpacing;
+    for (size_t i = 0; i < text.length(); i++)
+    {
+        const wchar_t c = text[i];
+        if (c == L' ')
+            continue;
+
+        const quint32 glyph = needsNoLayout(c) ? glyphFor(glyphFont, char16_t(c)) : 0;
+        if (!glyph)
+        {
+            // This run has to be laid out after all.
+            batch->glyphs.resize(before);
+            batch->positions.resize(before);
+            return false;
+        }
+        batch->glyphs.append(glyph);
+        batch->positions.append(QPointF(rect.x() + int(i) * _fontWidth, baseline));
+    }
+    return true;
+}
+
+void TerminalDisplay::drawCollectedGlyphs(QPainter &painter, GlyphBatch &batch)
+{
+    if (batch.glyphs.isEmpty())
+        return;
+
+    QGlyphRun run;
+    run.setRawFont(_glyphFonts[batch.font].font);
+    run.setRawData(batch.glyphs.constData(), batch.positions.constData(), int(batch.glyphs.size()));
+    painter.setPen(QColor::fromRgba(batch.color));
+    painter.drawGlyphRun(QPointF(0, 0), run);
+
+    batch.glyphs.resize(0);
+    batch.positions.resize(0);
+}
+
+void TerminalDisplay::drawCollectedGlyphs(QPainter &painter)
+{
+    for (GlyphBatch &batch : _glyphBatches)
+        drawCollectedGlyphs(painter, batch);
+
+    // Do not keep a list of all the colours ever used.
+    if (_glyphBatches.size() > 64)
+        _glyphBatches.clear();
+}
+
 void TerminalDisplay::fontChange(const QFont&)
 {
   std::fill(std::begin(_asciiWidthCache), std::end(_asciiWidthCache), -1);
   _characterWidthCache.clear();
+  for (GlyphFont &glyphFont : _glyphFonts)
+      glyphFont = GlyphFont();
 
   QFontMetrics fm(font());
   _fontHeight = fm.height() + _lineSpacing;
@@ -978,11 +1169,21 @@ void TerminalDisplay::drawTextFragment(QPainter& painter ,
                                        const Character* style,
                                        bool tooWide)
 {
+    const QColor foregroundColor = style->foregroundColor.color(_colorTable);
+    const QColor backgroundColor = style->backgroundColor.color(_colorTable);
+
+    // Plain text is only collected here, and drawn at the end.
+    if (_collectGlyphs && !tooWide && !isLineCharString(text) && collectGlyphs(rect, text, style))
+    {
+        if ( backgroundColor != palette().window().color() )
+            drawBackground(painter,rect,backgroundColor,
+                           false /* do not use transparency */);
+        return;
+    }
+
     painter.save();
 
     // setup painter
-    const QColor foregroundColor = style->foregroundColor.color(_colorTable);
-    const QColor backgroundColor = style->backgroundColor.color(_colorTable);
 
     // draw background if different from the display's background color
     if ( backgroundColor != palette().window().color() )
@@ -2057,11 +2258,13 @@ void TerminalDisplay::drawContents(QPainter &paint, const QRect &rect)
          textArea.moveTopLeft( textScale.inverted().map(textArea.topLeft()) );
 
          //paint text fragment
+         _collectGlyphs = textScale.isIdentity();
          drawTextFragment(paint,
                           textArea,
                           unistr,
                           &_image[loc(x,y)],
                           tooWide);
+         _collectGlyphs = false;
 
          _fixedFont = save__fixedFont;
 
@@ -2081,7 +2284,16 @@ void TerminalDisplay::drawContents(QPainter &paint, const QRect &rect)
 
         x += len - 1;
     }
+
+    // Keep what is drawn in one go within bounds.
+    for (GlyphBatch &batch : _glyphBatches)
+    {
+        if (batch.glyphs.size() >= 4096)
+            drawCollectedGlyphs(paint, batch);
+    }
   }
+
+  drawCollectedGlyphs(paint);
 }
 
 void TerminalDisplay::blinkEvent()

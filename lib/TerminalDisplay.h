@@ -26,6 +26,7 @@
 #include <QFontMetrics>
 #include <QHash>
 #include <QPointer>
+#include <QRawFont>
 #include <QQuickPaintedItem>
 #include <QString>
 #include <QObject>
@@ -1019,6 +1020,36 @@ private:
     int characterWidth(const QFontMetrics &fm, quint32 character);
     int _asciiWidthCache[128];
     QHash<char16_t, int> _characterWidthCache;
+
+    // Text that needs no layout (one glyph of the font per cell, left to
+    // right) is not drawn run by run. While the contents are drawn its glyphs
+    // are collected, and at the end all those of one font and colour are drawn
+    // together. Laying out and drawing each run on its own takes several
+    // times longer for a screen full of text.
+    struct GlyphFont
+    {
+        bool loaded = false;
+        bool usable = false;
+        QFont layoutFont;
+        QRawFont font;
+        // Glyph of a character, 0 when it has to be laid out.
+        QHash<char16_t, quint32> glyphs;
+    };
+    struct GlyphBatch
+    {
+        int font = 0;
+        QRgb color = 0;
+        QList<quint32> glyphs;
+        QList<QPointF> positions;
+    };
+    GlyphFont _glyphFonts[4];        // bold: 1, italic: 2
+    QList<GlyphBatch> _glyphBatches;
+    bool _collectGlyphs = false;
+    void loadGlyphFont(GlyphFont &glyphFont, bool bold, bool italic);
+    quint32 glyphFor(GlyphFont &glyphFont, char16_t character);
+    bool collectGlyphs(const QRect &rect, const std::wstring &text, const Character *style);
+    void drawCollectedGlyphs(QPainter &painter, GlyphBatch &batch);
+    void drawCollectedGlyphs(QPainter &painter);
     QPalette m_palette;
     QPalette::ColorRole m_color_role;
     KSession *m_session;
